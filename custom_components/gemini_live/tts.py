@@ -25,9 +25,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .compat import supports_tts_interruption
 from .const import (
     CONF_PROVIDER,
-    CONF_ENABLE_SOUND_RESPONSES,
     CONF_SUPPORT_BARGE_IN,
-    DEFAULT_ENABLE_SOUND_RESPONSES,
     DOMAIN,
     GEMINI_TURN_STORE_KEY,
     PROVIDER_GEMINI,
@@ -93,9 +91,7 @@ class GeminiLiveTTS(TextToSpeechEntity):
             config.get(CONF_SUPPORT_BARGE_IN, False)
         ) and supports_tts_interruption()
         # Must match the STT stream: see native_rate_output in stt.py.
-        self._native_rate_output = not self._support_barge_in and not bool(
-            config.get(CONF_ENABLE_SOUND_RESPONSES, DEFAULT_ENABLE_SOUND_RESPONSES)
-        )
+        self._native_rate_output = not self._support_barge_in
         self._attr_name = self.integration_name
         self._attr_unique_id = f"{entry.entry_id}_tts"
 

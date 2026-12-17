@@ -110,6 +110,7 @@ from .runtime import (
 )
 from .utils import (
     PCM24kTo16kStreamResampler,
+    resample_16k_to_24k,
     set_detailed_logging,
 )
 
@@ -121,6 +122,10 @@ OPTIMAL_STREAM_CHUNK_SIZE = 3200
 # Smaller chunks while barge-in is enabled (40ms of 16kHz 16-bit mono PCM)
 # so user speech is forwarded to the provider with less interruption latency.
 BARGE_IN_STREAM_CHUNK_SIZE = 1280
+
+# Seconds to wait after microphone streaming ends when the provider has not yet
+# emitted any transcript, tool call, or response audio for the current turn.
+POST_AUDIO_END_NO_SPEECH_TIMEOUT = 4.0
 
 _SEARCH_TOOL_HINTS = ("search", "web", "google")
 
@@ -856,6 +861,7 @@ class LiveModelSTT(SpeechToTextEntity):
         gemini_replied = asyncio.Event()
         first_audio = asyncio.Event()
         input_transcript_received = asyncio.Event()
+        provider_activity_seen = False
         stream_chunk_size = (
             BARGE_IN_STREAM_CHUNK_SIZE
             if support_barge_in
@@ -866,10 +872,10 @@ class LiveModelSTT(SpeechToTextEntity):
             pause_before_consumer=not transcribe_output,
         )
         response_audio_resampler = PCM24kTo16kStreamResampler()
-        # Barge-in playback and the bundled 16 kHz sound cues need 16 kHz.
-        # Otherwise keep the model's native 24 kHz audio and let Core convert
-        # it for the consumer, which preserves the voice's high frequencies.
-        native_rate_output = not support_barge_in and not sound_responses_enabled
+        # Barge-in playback requires 16 kHz. Otherwise keep the model's native
+        # 24 kHz audio (upsampling bundled 16 kHz sound cues to match) and let
+        # Core convert it for the consumer, preserving high frequencies.
+        native_rate_output = not support_barge_in
         response_text_stream = TextStream() if transcribe_output else None
 
         # The placeholder must carry the turn id: Home Assistant caches TTS
@@ -1013,6 +1019,7 @@ class LiveModelSTT(SpeechToTextEntity):
             async def receive_responses() -> None:
                 nonlocal audio_response_bytes, audio_response_chunk_count
                 nonlocal last_response_activity
+                nonlocal provider_activity_seen
                 nonlocal sound_selected
                 nonlocal connection_closed
                 nonlocal no_speech_detected
@@ -1040,6 +1047,7 @@ class LiveModelSTT(SpeechToTextEntity):
                             or response.text
                             or response.output_transcript
                         ):
+                            provider_activity_seen = True
                             session_manager.set_turn_complete(conversation_id, False)
                         # Audio packets are frequent and must stay on the hot
                         # path. Logging every packet can stall Home Assistant's
@@ -1135,6 +1143,8 @@ class LiveModelSTT(SpeechToTextEntity):
                                             tool_args
                                         )
                                         if pcm:
+                                            if native_rate_output:
+                                                pcm = resample_16k_to_24k(pcm)
                                             session_manager.complete_conversation(
                                                 conversation_id
                                             )
@@ -1489,11 +1499,34 @@ class LiveModelSTT(SpeechToTextEntity):
                     # finished responding. In particular, a fresh turn after
                     # a silence timeout may still be processing its final
                     # audio. Wait for its first response just as we do without
-                    # barge-in, rather than cancelling it immediately.
+                    # barge-in, rather than cancelling it immediately — but
+                    # cap pure silence after audioStreamEnd when no provider
+                    # activity has arrived for this turn.
+                    audio_end_time = time.monotonic()
                     while not receive_task.done():
+                        now = time.monotonic()
                         remaining = response_inactivity_timeout - (
-                            time.monotonic() - last_response_activity
+                            now - last_response_activity
                         )
+                        if not provider_activity_seen:
+                            no_speech_remaining = (
+                                POST_AUDIO_END_NO_SPEECH_TIMEOUT
+                                - (now - audio_end_time)
+                            )
+                            if no_speech_remaining <= 0:
+                                _LOGGER.info(
+                                    "[turn=%s] cancelling receive task after %.1fs post-audio without provider activity",
+                                    turn_id,
+                                    POST_AUDIO_END_NO_SPEECH_TIMEOUT,
+                                )
+                                receive_task.cancel()
+                                try:
+                                    await receive_task
+                                except asyncio.CancelledError:
+                                    pass
+                                session_manager.retire_session(conversation_id)
+                                return silent_success()
+                            remaining = min(remaining, no_speech_remaining)
                         if remaining <= 0:
                             _LOGGER.warning(
                                 "[turn=%s] cancelling receive task after %.1fs without response activity",

@@ -12,6 +12,7 @@ import pytest
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.gemini_live.const import (
+    CONF_ENABLE_SOUND_RESPONSES,
     CONF_SUPPORT_BARGE_IN,
     DOMAIN,
     GEMINI_TURN_STORE_KEY,
@@ -227,3 +228,37 @@ async def test_closing_tts_cancels_live_audio_and_message_drain() -> None:
     cancelled.assert_called_once()
     audio.interrupt()
     request.on_audio_interrupt.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_sound_responses_keep_native_24k_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Enabling sound responses must not force 16 kHz downsampling when barge-in is off."""
+    monkeypatch.setattr(
+        "custom_components.gemini_live.tts.TTSAudioResponse",
+        _InterruptResponse,
+    )
+    audio = AudioStream()
+    entry = SimpleNamespace(
+        entry_id="test-entry",
+        data={},
+        options={
+            CONF_SUPPORT_BARGE_IN: False,
+            CONF_ENABLE_SOUND_RESPONSES: True,
+        },
+    )
+    entity = GeminiLiveTTS(entry)
+    entity.hass = SimpleNamespace(
+        data={DOMAIN: {entry.entry_id: {GEMINI_TURN_STORE_KEY: _TurnStore(audio)}}}
+    )
+    request = SimpleNamespace(
+        message_gen=_message_gen(),
+        on_audio_interrupt=Mock(),
+        options={},
+    )
+
+    response = await entity.async_stream_tts_audio(request)
+    assert await anext(response.data_gen) == streaming_wav_header(24000)
+    audio.finish()
+    await response.data_gen.aclose()
