@@ -303,3 +303,30 @@ class VoiceProfileStore:
             margin=round(margin, 4),
             median_f0_hz=round(median_f0, 1) if median_f0 is not None else None,
         )
+
+    def score_pcm(self, pcm_16k: bytes) -> dict[str, Any]:
+        """Return raw similarity scores and F0 for diagnostics."""
+        self._ensure_loaded()
+        extracted = extract_voice_features(pcm_16k)
+        if extracted is None:
+            return {"active": False, "median_f0_hz": None, "scores": {}}
+        vec, median_f0 = extracted
+        scores: dict[str, float] = {}
+        for name, (profile_vt, profile_f0, _count) in self._profiles.items():
+            if len(profile_vt) != len(vec):
+                continue
+            if median_f0 is not None and profile_f0 is not None:
+                sim = float(
+                    np.dot(
+                        _combine_vt_and_f0(vec, median_f0),
+                        _combine_vt_and_f0(profile_vt, profile_f0),
+                    )
+                )
+            else:
+                sim = float(np.dot(vec, profile_vt))
+            scores[name] = round(sim, 4)
+        return {
+            "active": True,
+            "median_f0_hz": round(median_f0, 1) if median_f0 is not None else None,
+            "scores": dict(sorted(scores.items(), key=lambda kv: kv[1], reverse=True)),
+        }

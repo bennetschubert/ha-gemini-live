@@ -93,3 +93,7 @@ def test_f0_does_not_stick_to_min_lag_boundary(tmp_path: Path) -> None:
     pcm = (sig * 32767.0).astype(np.int16).tobytes()
     res = store.enroll_pcm("Bennet", pcm)
     assert res["median_f0"] is None or res["median_f0"] < 200.0
+
+    diag = store.score_pcm(pcm)
+    assert diag["active"] is True
+    assert "Bennet" in diag["scores"]

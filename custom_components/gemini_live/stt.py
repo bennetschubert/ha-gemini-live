@@ -4,10 +4,12 @@ import asyncio
 from collections.abc import AsyncIterable, Callable, Mapping
 import datetime
 import logging
+from pathlib import Path
 import struct
 import time
 from uuid import uuid4
 from typing import Any
+import wave
 
 from homeassistant.components.stt import (
     AudioBitRates,
@@ -1019,13 +1021,48 @@ class LiveModelSTT(SpeechToTextEntity):
                         )
 
                     if audio_sent and isinstance(entry_bucket, dict) and voice_id_pcm:
-                        entry_bucket[GEMINI_VOICE_ID_LAST_PCM_KEY] = bytes(voice_id_pcm)
+                        pcm_snapshot = bytes(voice_id_pcm)
+                        entry_bucket[GEMINI_VOICE_ID_LAST_PCM_KEY] = pcm_snapshot
+                        if diagnostics_enabled:
+                            def _write_debug_wav(data: bytes = pcm_snapshot, tid: str = turn_id) -> str:
+                                debug_dir = Path(self.hass.config.path("www", "voice_id_debug"))
+                                debug_dir.mkdir(parents=True, exist_ok=True)
+                                wav_file = debug_dir / f"turn_{tid}.wav"
+                                with wave.open(str(wav_file), "wb") as wf:
+                                    wf.setnchannels(1)
+                                    wf.setsampwidth(2)
+                                    wf.setframerate(16000)
+                                    wf.writeframes(data)
+                                existing = sorted(
+                                    debug_dir.glob("turn_*.wav"),
+                                    key=lambda p: p.stat().st_mtime,
+                                    reverse=True,
+                                )
+                                for old in existing[10:]:
+                                    old.unlink(missing_ok=True)
+                                return str(wav_file)
+
+                            try:
+                                saved_path = await self.hass.async_add_executor_job(_write_debug_wav)
+                                _LOGGER.warning("[turn=%s] Saved debug WAV: %s (%d bytes)", turn_id, saved_path, len(pcm_snapshot))
+                            except Exception as exc:  # noqa: BLE001
+                                _LOGGER.warning("[turn=%s] Failed saving debug WAV: %s", turn_id, exc)
 
                     if audio_sent and voice_id_store is not None and voice_id_pcm:
                         try:
                             match = await self.hass.async_add_executor_job(
                                 voice_id_store.identify, bytes(voice_id_pcm)
                             )
+                            if diagnostics_enabled:
+                                diag = await self.hass.async_add_executor_job(
+                                    voice_id_store.score_pcm, bytes(voice_id_pcm)
+                                )
+                                _LOGGER.warning(
+                                    "[turn=%s] Voice ID diag match=%s diag=%s",
+                                    turn_id,
+                                    match.name if match else None,
+                                    diag,
+                                )
                         except Exception as exc:  # noqa: BLE001
                             _LOGGER.warning(
                                 "[turn=%s] Voice ID check failed: %s", turn_id, exc
