@@ -33,6 +33,7 @@ DEFAULT_FOLLOW_UP_ONLY_AFTER_QUESTION = False
 DEFAULT_ENABLE_VOICE_ID = False
 VOICE_ID_PROFILES_FILENAME = "gemini_live_voice_profiles.json"
 GEMINI_VOICE_ID_STORE_KEY = "voice_id_store"
+GEMINI_VOICE_ID_LAST_PCM_KEY = "voice_id_last_pcm"
 VOICE_ID_LAST_SPEAKER_ENTITY = "sensor.gemini_live_last_speaker"
 DEFAULT_THINKING_LEVEL = "low"
 DEFAULT_SUPPORT_BARGE_IN = False

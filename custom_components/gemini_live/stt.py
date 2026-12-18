@@ -77,6 +77,7 @@ from .const import (
     GEMINI_LIVE_TTS_PLACEHOLDER,
     GEMINI_SESSION_MANAGER_KEY,
     GEMINI_TURN_STORE_KEY,
+    GEMINI_VOICE_ID_LAST_PCM_KEY,
     GEMINI_VOICE_ID_STORE_KEY,
     VOICE_ID_LAST_SPEAKER_ENTITY,
     NOVA_SUPPORTED_LANGUAGES,
@@ -947,15 +948,16 @@ class LiveModelSTT(SpeechToTextEntity):
                             ),
                         )
                     )
+                    entry_bucket = self.hass.data.get(DOMAIN, {}).get(
+                        self.entry.entry_id
+                    )
                     voice_id_store = (
-                        self.hass.data.get(DOMAIN, {})
-                        .get(self.entry.entry_id, {})
-                        .get(GEMINI_VOICE_ID_STORE_KEY)
-                        if voice_id_enabled
+                        entry_bucket.get(GEMINI_VOICE_ID_STORE_KEY)
+                        if voice_id_enabled and isinstance(entry_bucket, dict)
                         else None
                     )
                     voice_id_pcm = bytearray()
-                    voice_id_max_bytes = 64000  # 2.0s at 16 kHz mono s16le
+                    voice_id_max_bytes = 160000  # up to 5.0s at 16 kHz mono s16le
 
                     _LOGGER.warning("[turn=%s] send_audio task spawned", turn_id)
 
@@ -970,10 +972,7 @@ class LiveModelSTT(SpeechToTextEntity):
                                     chunk = chunk[data_offset + 8 :]
 
                         audio_buffer.extend(chunk)
-                        if (
-                            voice_id_store is not None
-                            and len(voice_id_pcm) < voice_id_max_bytes
-                        ):
+                        if isinstance(entry_bucket, dict) and len(voice_id_pcm) < voice_id_max_bytes:
                             remaining_vid = voice_id_max_bytes - len(voice_id_pcm)
                             voice_id_pcm.extend(chunk[:remaining_vid])
 
@@ -1018,6 +1017,9 @@ class LiveModelSTT(SpeechToTextEntity):
                             chunk_count,
                             _analyse_pcm(b"".join(pcm_for_diag)),
                         )
+
+                    if audio_sent and isinstance(entry_bucket, dict) and voice_id_pcm:
+                        entry_bucket[GEMINI_VOICE_ID_LAST_PCM_KEY] = bytes(voice_id_pcm)
 
                     if audio_sent and voice_id_store is not None and voice_id_pcm:
                         try:

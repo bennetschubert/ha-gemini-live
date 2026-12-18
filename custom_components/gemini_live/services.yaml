@@ -21,6 +21,23 @@ enroll_speaker:
       selector:
         boolean:
 
+enroll_last_speaker:
+  name: Enroll last speaker for Voice ID
+  description: Enroll or update a speaker voiceprint from the most recent utterance spoken to the satellite (no WAV file needed).
+  fields:
+    name:
+      name: Speaker name
+      description: Name of the speaker (e.g. Bennet or Christiane).
+      required: true
+      selector:
+        text:
+    replace:
+      name: Replace existing profile
+      description: If true, overwrite any existing profile for this speaker instead of averaging.
+      default: false
+      selector:
+        boolean:
+
 remove_speaker:
   name: Remove speaker profile
   description: Delete an enrolled Voice ID speaker profile.

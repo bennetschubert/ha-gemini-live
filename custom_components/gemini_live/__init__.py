@@ -21,6 +21,7 @@ from .const import (
     ELEVENLABS_CACHE_STORE_KEY,
     GEMINI_SESSION_MANAGER_KEY,
     GEMINI_TURN_STORE_KEY,
+    GEMINI_VOICE_ID_LAST_PCM_KEY,
     GEMINI_VOICE_ID_STORE_KEY,
     PROVIDER_ELEVENLABS,
     VOICE_ID_PROFILES_FILENAME,
@@ -132,6 +133,35 @@ def _async_register_voice_id_services(
                 {
                     vol.Required("name"): str,
                     vol.Required("wav_path"): str,
+                    vol.Optional("replace", default=False): bool,
+                }
+            ),
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+
+    if not hass.services.has_service(DOMAIN, "enroll_last_speaker"):
+
+        async def _handle_enroll_last(call: ServiceCall) -> dict:
+            name = call.data["name"]
+            replace = bool(call.data.get("replace", False))
+            last_pcm: bytes | None = None
+            for entry_data in hass.data.get(DOMAIN, {}).values():
+                if isinstance(entry_data, dict) and entry_data.get(GEMINI_VOICE_ID_LAST_PCM_KEY):
+                    last_pcm = entry_data[GEMINI_VOICE_ID_LAST_PCM_KEY]
+                    break
+            if not last_pcm:
+                raise ValueError("No recent voice audio available to enroll; speak to the satellite first.")
+            return await hass.async_add_executor_job(
+                lambda: store.enroll_pcm(name, last_pcm, replace=replace)
+            )
+
+        hass.services.async_register(
+            DOMAIN,
+            "enroll_last_speaker",
+            _handle_enroll_last,
+            schema=vol.Schema(
+                {
+                    vol.Required("name"): str,
                     vol.Optional("replace", default=False): bool,
                 }
             ),
