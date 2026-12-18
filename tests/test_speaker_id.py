@@ -82,3 +82,14 @@ def test_read_wav_pcm_16k_validates_format() -> None:
     assert read_wav_pcm_16k(_wrap_wav(pcm)) == pcm
     with pytest.raises(ValueError):
         read_wav_pcm_16k(_wrap_wav(pcm, rate=8000))
+
+
+def test_f0_does_not_stick_to_min_lag_boundary(tmp_path: Path) -> None:
+    """Low-level/noisy 110 Hz speech must not hit MAX_F0_HZ (16000/min_lag) on zero-lag skirt."""
+    store = VoiceProfileStore(tmp_path / "profiles.json")
+    t = np.arange(SAMPLE_RATE, dtype=np.float32) / SAMPLE_RATE
+    # 110 Hz fundamental with slow envelope / low-frequency tilt (which creates a wide corr[0] skirt)
+    sig = 0.015 * np.sin(2.0 * np.pi * 110.0 * t) + 0.02 * np.sin(2.0 * np.pi * 35.0 * t)
+    pcm = (sig * 32767.0).astype(np.int16).tobytes()
+    res = store.enroll_pcm("Bennet", pcm)
+    assert res["median_f0"] is None or res["median_f0"] < 200.0

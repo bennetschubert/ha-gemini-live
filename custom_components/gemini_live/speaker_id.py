@@ -25,8 +25,8 @@ MIN_FREQ_HZ = 80.0
 MAX_FREQ_HZ = 7600.0
 DEFAULT_SIMILARITY_THRESHOLD = 0.72
 DEFAULT_MARGIN_THRESHOLD = 0.02
-MIN_F0_HZ = 65.0
-MAX_F0_HZ = 340.0
+MIN_F0_HZ = 70.0
+MAX_F0_HZ = 280.0
 
 
 @dataclass(slots=True, frozen=True)
@@ -86,7 +86,13 @@ def _estimate_frame_f0(frame: np.ndarray) -> float | None:
     if corr[0] <= 0.0:
         return None
     norm_corr = corr[min_lag : max_lag + 1] / corr[0]
-    best_idx = int(np.argmax(norm_corr))
+    if len(norm_corr) < 3:
+        return None
+    # Require a true local maximum so the zero-lag autocorrelation skirt at min_lag is never picked
+    peaks = np.where((norm_corr[1:-1] > norm_corr[:-2]) & (norm_corr[1:-1] >= norm_corr[2:]))[0] + 1
+    if len(peaks) == 0:
+        return None
+    best_idx = int(peaks[int(np.argmax(norm_corr[peaks]))])
     if norm_corr[best_idx] < 0.45:
         return None
     return float(SAMPLE_RATE / (min_lag + best_idx))
