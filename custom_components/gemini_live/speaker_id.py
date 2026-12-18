@@ -23,8 +23,8 @@ N_MELS = 24
 N_MFCC = 16
 MIN_FREQ_HZ = 80.0
 MAX_FREQ_HZ = 7600.0
-DEFAULT_SIMILARITY_THRESHOLD = 0.72
-DEFAULT_MARGIN_THRESHOLD = 0.02
+DEFAULT_SIMILARITY_THRESHOLD = 0.50
+DEFAULT_MARGIN_THRESHOLD = 0.05
 MIN_F0_HZ = 70.0
 MAX_F0_HZ = 280.0
 
@@ -152,7 +152,7 @@ def extract_voice_features(pcm_16k: bytes) -> tuple[np.ndarray, float | None] | 
 
 def _combine_vt_and_f0(vt: np.ndarray, f0_hz: float | None) -> np.ndarray:
     """Combine 15-dim vocal-tract vector with scaled log-F0 and L2-normalize."""
-    f0_feature = (np.log2(f0_hz / 155.0) * 1.5) if f0_hz is not None else 0.0
+    f0_feature = (np.log2(f0_hz / 155.0) * 1.0) if f0_hz is not None else 0.0
     combined = np.concatenate([vt, np.array([f0_feature], dtype=np.float32)])
     norm = float(np.linalg.norm(combined))
     return (combined / norm).astype(np.float32) if norm > 1e-8 else vt
