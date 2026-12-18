@@ -1,0 +1,33 @@
+enroll_speaker:
+  name: Enroll speaker for Voice ID
+  description: Enroll or update a speaker voiceprint from a 16 kHz mono 16-bit WAV file.
+  fields:
+    name:
+      name: Speaker name
+      description: Name of the speaker (e.g. Bennet or Christiane).
+      required: true
+      selector:
+        text:
+    wav_path:
+      name: WAV file path
+      description: Path to a 16 kHz mono 16-bit WAV file accessible to Home Assistant.
+      required: true
+      selector:
+        text:
+    replace:
+      name: Replace existing profile
+      description: If true, overwrite any existing profile for this speaker instead of averaging.
+      default: false
+      selector:
+        boolean:
+
+remove_speaker:
+  name: Remove speaker profile
+  description: Delete an enrolled Voice ID speaker profile.
+  fields:
+    name:
+      name: Speaker name
+      description: Name of the enrolled speaker to remove.
+      required: true
+      selector:
+        text:

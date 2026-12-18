@@ -1,11 +1,13 @@
 """Live voice-model integration for Gemini and OpenAI."""
 
 import logging
+from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
+import voluptuous as vol
 
 from . import conversation, stt, tts  # noqa: F401
 from .const import (
@@ -19,7 +21,9 @@ from .const import (
     ELEVENLABS_CACHE_STORE_KEY,
     GEMINI_SESSION_MANAGER_KEY,
     GEMINI_TURN_STORE_KEY,
+    GEMINI_VOICE_ID_STORE_KEY,
     PROVIDER_ELEVENLABS,
+    VOICE_ID_PROFILES_FILENAME,
 )
 from .elevenlabs import (
     ElevenLabsAgentsError,
@@ -29,6 +33,7 @@ from .elevenlabs import (
     async_update_agent,
 )
 from .runtime import LiveSessionManager, TurnStore
+from .speaker_id import VoiceProfileStore, read_wav_pcm_16k
 from .utils import set_detailed_logging
 
 _LOGGER = logging.getLogger(__name__)
@@ -47,12 +52,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     set_detailed_logging(bool(config.get(CONF_DETAILED_LOGGING, False)))
 
     # Store configuration data (merging data and options)
+    voice_id_store = VoiceProfileStore(hass.config.path(VOICE_ID_PROFILES_FILENAME))
     hass.data[DOMAIN][entry.entry_id] = {
         **entry.data,
         **entry.options,
         GEMINI_SESSION_MANAGER_KEY: LiveSessionManager(),
         GEMINI_TURN_STORE_KEY: TurnStore(),
+        GEMINI_VOICE_ID_STORE_KEY: voice_id_store,
     }
+    _async_register_voice_id_services(hass, voice_id_store)
 
     if config.get(CONF_PROVIDER) == PROVIDER_ELEVENLABS:
         store = _elevenlabs_store(hass, entry.entry_id)
@@ -97,6 +105,53 @@ async def update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Handle options update by reloading the entry."""
     _LOGGER.debug("Live model entry updated, reloading")
     await hass.config_entries.async_reload(entry.entry_id)
+
+
+def _async_register_voice_id_services(
+    hass: HomeAssistant, store: VoiceProfileStore
+) -> None:
+    """Register Voice ID enrollment/removal services once per domain."""
+    if not hass.services.has_service(DOMAIN, "enroll_speaker"):
+
+        async def _handle_enroll(call: ServiceCall) -> dict:
+            name = call.data["name"]
+            wav_path = Path(call.data["wav_path"])
+            replace = bool(call.data.get("replace", False))
+
+            def _enroll() -> dict:
+                pcm = read_wav_pcm_16k(wav_path.read_bytes())
+                return store.enroll_pcm(name, pcm, replace=replace)
+
+            return await hass.async_add_executor_job(_enroll)
+
+        hass.services.async_register(
+            DOMAIN,
+            "enroll_speaker",
+            _handle_enroll,
+            schema=vol.Schema(
+                {
+                    vol.Required("name"): str,
+                    vol.Required("wav_path"): str,
+                    vol.Optional("replace", default=False): bool,
+                }
+            ),
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+
+    if not hass.services.has_service(DOMAIN, "remove_speaker"):
+
+        async def _handle_remove(call: ServiceCall) -> dict:
+            name = call.data["name"]
+            removed = await hass.async_add_executor_job(store.remove_profile, name)
+            return {"name": name, "removed": removed}
+
+        hass.services.async_register(
+            DOMAIN,
+            "remove_speaker",
+            _handle_remove,
+            schema=vol.Schema({vol.Required("name"): str}),
+            supports_response=SupportsResponse.OPTIONAL,
+        )
 
 
 async def _async_refresh_agent(hass: HomeAssistant, config: dict) -> None:

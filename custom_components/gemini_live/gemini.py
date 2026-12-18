@@ -219,6 +219,14 @@ class GeminiLiveSession:
             )
             self.last_outgoing = f"client_content text ({len(text)} chars)"
 
+    async def send_context(self, text: str) -> None:
+        """Send non-turn-completing context (e.g. Voice ID) to the live session."""
+        await self._session.send_client_content(
+            turns={"role": "user", "parts": [{"text": text}]},
+            turn_complete=False,
+        )
+        self.last_outgoing = f"client_content context ({len(text)} chars)"
+
     async def send_tool_responses(
         self, responses: list[LiveToolResponse]
     ) -> None:

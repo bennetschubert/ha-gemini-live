@@ -27,6 +27,7 @@ from .const import (
     CONF_ELEVENLABS_AGENT_ID,
     CONF_ENCOURAGE_WEB_SEARCH,
     CONF_ENABLE_SOUND_RESPONSES,
+    CONF_ENABLE_VOICE_ID,
     CONF_FOLLOW_UP_ONLY_AFTER_QUESTION,
     CONF_MODEL,
     CONF_PROVIDER,
@@ -44,6 +45,7 @@ from .const import (
     DEFAULT_AFFECTIVE_DIALOG,
     DEFAULT_ENCOURAGE_WEB_SEARCH,
     DEFAULT_ENABLE_SOUND_RESPONSES,
+    DEFAULT_ENABLE_VOICE_ID,
     DEFAULT_FOLLOW_UP_ONLY_AFTER_QUESTION,
     DEFAULT_MODEL,
     DEFAULT_RESPONSE_TIMEOUT,
@@ -462,6 +464,15 @@ def _provider_schema(
                 default=current.get(
                     CONF_FOLLOW_UP_ONLY_AFTER_QUESTION,
                     DEFAULT_FOLLOW_UP_ONLY_AFTER_QUESTION,
+                ),
+            )
+        ] = selector.BooleanSelector()
+        fields[
+            vol.Optional(
+                CONF_ENABLE_VOICE_ID,
+                default=current.get(
+                    CONF_ENABLE_VOICE_ID,
+                    DEFAULT_ENABLE_VOICE_ID,
                 ),
             )
         ] = selector.BooleanSelector()

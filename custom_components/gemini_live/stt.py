@@ -44,6 +44,7 @@ from .const import (
     CONF_DETAILED_LOGGING,
     CONF_ENCOURAGE_WEB_SEARCH,
     CONF_ENABLE_SOUND_RESPONSES,
+    CONF_ENABLE_VOICE_ID,
     CONF_FOLLOW_UP_ONLY_AFTER_QUESTION,
     CONF_MODEL,
     CONF_PROVIDER,
@@ -66,6 +67,7 @@ from .const import (
     DEFAULT_TRANSCRIBE_GPT,
     DEFAULT_ENCOURAGE_WEB_SEARCH,
     DEFAULT_ENABLE_SOUND_RESPONSES,
+    DEFAULT_ENABLE_VOICE_ID,
     DEFAULT_FOLLOW_UP_ONLY_AFTER_QUESTION,
     DEFAULT_SYSTEM_INSTRUCTION,
     DEFAULT_SEARCH_GROUNDING,
@@ -75,6 +77,8 @@ from .const import (
     GEMINI_LIVE_TTS_PLACEHOLDER,
     GEMINI_SESSION_MANAGER_KEY,
     GEMINI_TURN_STORE_KEY,
+    GEMINI_VOICE_ID_STORE_KEY,
+    VOICE_ID_LAST_SPEAKER_ENTITY,
     NOVA_SUPPORTED_LANGUAGES,
     OPENAI_SYSTEM_INSTRUCTION,
     PROVIDER_GEMINI,
@@ -935,6 +939,23 @@ class LiveModelSTT(SpeechToTextEntity):
                     diagnostics_enabled = _LOGGER.isEnabledFor(logging.DEBUG)
                     pcm_for_diag: list[bytes] = []
                     chunk_count = 0
+                    voice_id_enabled = bool(
+                        self.entry.options.get(
+                            CONF_ENABLE_VOICE_ID,
+                            self.entry.data.get(
+                                CONF_ENABLE_VOICE_ID, DEFAULT_ENABLE_VOICE_ID
+                            ),
+                        )
+                    )
+                    voice_id_store = (
+                        self.hass.data.get(DOMAIN, {})
+                        .get(self.entry.entry_id, {})
+                        .get(GEMINI_VOICE_ID_STORE_KEY)
+                        if voice_id_enabled
+                        else None
+                    )
+                    voice_id_pcm = bytearray()
+                    voice_id_max_bytes = 64000  # 2.0s at 16 kHz mono s16le
 
                     _LOGGER.warning("[turn=%s] send_audio task spawned", turn_id)
 
@@ -949,6 +970,12 @@ class LiveModelSTT(SpeechToTextEntity):
                                     chunk = chunk[data_offset + 8 :]
 
                         audio_buffer.extend(chunk)
+                        if (
+                            voice_id_store is not None
+                            and len(voice_id_pcm) < voice_id_max_bytes
+                        ):
+                            remaining_vid = voice_id_max_bytes - len(voice_id_pcm)
+                            voice_id_pcm.extend(chunk[:remaining_vid])
 
                         while len(audio_buffer) >= stream_chunk_size:
                             dispatch_chunk = bytes(audio_buffer[:stream_chunk_size])
@@ -991,6 +1018,64 @@ class LiveModelSTT(SpeechToTextEntity):
                             chunk_count,
                             _analyse_pcm(b"".join(pcm_for_diag)),
                         )
+
+                    if audio_sent and voice_id_store is not None and voice_id_pcm:
+                        try:
+                            match = await self.hass.async_add_executor_job(
+                                voice_id_store.identify, bytes(voice_id_pcm)
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            _LOGGER.warning(
+                                "[turn=%s] Voice ID check failed: %s", turn_id, exc
+                            )
+                            match = None
+                        if match is not None:
+                            _LOGGER.info(
+                                "[turn=%s] Voice ID matched speaker=%s confidence=%.3f margin=%.3f f0=%s",
+                                turn_id,
+                                match.name,
+                                match.confidence,
+                                match.margin,
+                                match.median_f0_hz,
+                            )
+                            self.hass.states.async_set(
+                                VOICE_ID_LAST_SPEAKER_ENTITY,
+                                match.name,
+                                {
+                                    "confidence": match.confidence,
+                                    "margin": match.margin,
+                                    "median_f0_hz": match.median_f0_hz,
+                                    "friendly_name": "Gemini Live Last Speaker",
+                                },
+                            )
+                            self.hass.bus.async_fire(
+                                "gemini_live_speaker_identified",
+                                {
+                                    "speaker": match.name,
+                                    "confidence": match.confidence,
+                                    "conversation_id": conversation_id,
+                                },
+                            )
+                            if hasattr(session, "send_context"):
+                                try:
+                                    await asyncio.wait_for(
+                                        session.send_context(
+                                            f"[System-Hinweis: Aktueller Sprecher laut Voice-ID ist {match.name}.]"
+                                        ),
+                                        timeout=1.0,
+                                    )
+                                except Exception as exc:  # noqa: BLE001
+                                    _LOGGER.debug(
+                                        "[turn=%s] Failed sending Voice ID context: %s",
+                                        turn_id,
+                                        exc,
+                                    )
+                        else:
+                            self.hass.states.async_set(
+                                VOICE_ID_LAST_SPEAKER_ENTITY,
+                                "unknown",
+                                {"friendly_name": "Gemini Live Last Speaker"},
+                            )
 
                     if audio_sent:
                         _LOGGER.debug("[turn=%s] signalling audio stream end", turn_id)
