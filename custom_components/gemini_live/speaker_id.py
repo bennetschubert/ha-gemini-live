@@ -17,14 +17,14 @@ _LOGGER = logging.getLogger(__name__)
 SAMPLE_RATE = 16000
 FRAME_SAMPLES = 400  # 25 ms at 16 kHz
 HOP_SAMPLES = 160  # 10 ms at 16 kHz
-MIN_ACTIVE_FRAMES = 25  # 250 ms of active speech
+MIN_ACTIVE_FRAMES = 15  # 150 ms of active speech
 N_FFT = 512
 N_MELS = 24
 N_MFCC = 16
 MIN_FREQ_HZ = 80.0
 MAX_FREQ_HZ = 7600.0
-DEFAULT_SIMILARITY_THRESHOLD = 0.80
-DEFAULT_MARGIN_THRESHOLD = 0.03
+DEFAULT_SIMILARITY_THRESHOLD = 0.72
+DEFAULT_MARGIN_THRESHOLD = 0.02
 MIN_F0_HZ = 65.0
 MAX_F0_HZ = 340.0
 
@@ -109,7 +109,7 @@ def extract_voice_features(pcm_16k: bytes) -> tuple[np.ndarray, float | None] | 
     frames = samples[idx]
     rms = np.sqrt(np.mean(frames * frames, axis=1))
     p90 = float(np.percentile(rms, 90))
-    threshold = max(0.006, 0.25 * p90)
+    threshold = max(0.0008, 0.25 * p90)
     active_mask = rms >= threshold
     active_frames = frames[active_mask]
     if len(active_frames) < MIN_ACTIVE_FRAMES:
