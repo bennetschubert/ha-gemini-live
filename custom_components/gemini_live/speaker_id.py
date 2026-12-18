@@ -99,7 +99,7 @@ def _estimate_frame_f0(frame: np.ndarray) -> float | None:
 
 
 def extract_voice_features(pcm_16k: bytes) -> tuple[np.ndarray, float | None] | None:
-    """Extract a normalized voice embedding and median F0 from 16 kHz mono s16le PCM."""
+    """Extract a normalized 15-dim vocal-tract embedding and median F0 from 16 kHz mono s16le PCM."""
     usable_len = (len(pcm_16k) // 2) * 2
     if usable_len < FRAME_SAMPLES * 2:
         return None
@@ -140,19 +140,22 @@ def extract_voice_features(pcm_16k: bytes) -> tuple[np.ndarray, float | None] | 
         f0 = _estimate_frame_f0(frame)
         if f0 is not None:
             f0_values.append(f0)
-    median_f0 = float(np.median(f0_values)) if len(f0_values) >= 5 else None
+    median_f0 = float(np.median(f0_values)) if len(f0_values) >= 3 else None
 
-    # Normalize vocal-tract MFCCs (drop c1 channel tilt, keep c2..c16) and combine with log-F0
+    # Normalize vocal-tract MFCCs (drop c1 channel tilt, keep c2..c16)
     vt = mfcc_mean[1:]
     vt_norm = float(np.linalg.norm(vt))
-    if vt_norm > 1e-8:
-        vt = vt / vt_norm
-    f0_feature = (np.log2(median_f0 / 155.0) * 1.5) if median_f0 is not None else 0.0
-    embedding = np.concatenate([vt, np.array([f0_feature], dtype=np.float32)])
-    norm = float(np.linalg.norm(embedding))
-    if norm <= 1e-8:
+    if vt_norm <= 1e-8:
         return None
-    return (embedding / norm).astype(np.float32), median_f0
+    return (vt / vt_norm).astype(np.float32), median_f0
+
+
+def _combine_vt_and_f0(vt: np.ndarray, f0_hz: float | None) -> np.ndarray:
+    """Combine 15-dim vocal-tract vector with scaled log-F0 and L2-normalize."""
+    f0_feature = (np.log2(f0_hz / 155.0) * 1.5) if f0_hz is not None else 0.0
+    combined = np.concatenate([vt, np.array([f0_feature], dtype=np.float32)])
+    norm = float(np.linalg.norm(combined))
+    return (combined / norm).astype(np.float32) if norm > 1e-8 else vt
 
 
 def read_wav_pcm_16k(wav_bytes: bytes) -> bytes:
@@ -186,10 +189,12 @@ class VoiceProfileStore:
         loaded: dict[str, tuple[np.ndarray, float | None, int]] = {}
         for name, entry in (raw.get("profiles") or {}).items():
             vec = np.asarray(entry["vector"], dtype=np.float32)
-            norm = float(np.linalg.norm(vec))
+            # Support both 15-dim vt-only and legacy 16-dim [vt, f0] stored vectors
+            vt = vec[: N_MFCC - 1]
+            norm = float(np.linalg.norm(vt))
             if norm > 1e-8:
                 loaded[name] = (
-                    vec / norm,
+                    (vt / norm).astype(np.float32),
                     entry.get("median_f0"),
                     int(entry.get("sample_count", 1)),
                 )
@@ -270,10 +275,15 @@ class VoiceProfileStore:
         vec, median_f0 = extracted
 
         scores: list[tuple[float, str]] = []
-        for name, (profile_vec, _profile_f0, _count) in self._profiles.items():
-            if len(profile_vec) != len(vec):
+        for name, (profile_vt, profile_f0, _count) in self._profiles.items():
+            if len(profile_vt) != len(vec):
                 continue
-            sim = float(np.dot(vec, profile_vec))
+            if median_f0 is not None and profile_f0 is not None:
+                q = _combine_vt_and_f0(vec, median_f0)
+                p = _combine_vt_and_f0(profile_vt, profile_f0)
+                sim = float(np.dot(q, p))
+            else:
+                sim = float(np.dot(vec, profile_vt))
             scores.append((sim, name))
         if not scores:
             return None
