@@ -125,7 +125,7 @@ BARGE_IN_STREAM_CHUNK_SIZE = 1280
 
 # Seconds to wait after microphone streaming ends when the provider has not yet
 # emitted any transcript, tool call, or response audio for the current turn.
-POST_AUDIO_END_NO_SPEECH_TIMEOUT = 4.0
+POST_AUDIO_END_NO_SPEECH_TIMEOUT = 2.0
 
 _SEARCH_TOOL_HINTS = ("search", "web", "google")
 
@@ -994,7 +994,13 @@ class LiveModelSTT(SpeechToTextEntity):
 
                     if audio_sent:
                         _LOGGER.debug("[turn=%s] signalling audio stream end", turn_id)
-                        await session.end_audio()
+                        try:
+                            await asyncio.wait_for(session.end_audio(), timeout=2.0)
+                        except asyncio.TimeoutError:
+                            _LOGGER.warning(
+                                "[turn=%s] timed out signalling audio stream end",
+                                turn_id,
+                            )
                 except asyncio.CancelledError:
                     _LOGGER.warning(
                         "[turn=%s] audio sender cancelled (response_started=%s)",
