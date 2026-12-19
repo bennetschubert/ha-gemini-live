@@ -1,11 +1,14 @@
 """Live voice-model integration for Gemini and OpenAI."""
 
+import asyncio
 import logging
 from pathlib import Path
+from uuid import uuid4
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.helpers.storage import Store
 import voluptuous as vol
 
@@ -14,7 +17,15 @@ from .const import (
     CONF_API_KEY,
     CONF_DETAILED_LOGGING,
     CONF_ELEVENLABS_AGENT_ID,
+    CONF_MODEL,
     CONF_PROVIDER,
+    CONF_SPEECH_LANGUAGE,
+    CONF_THINKING_LEVEL,
+    CONF_USE_EXTENDED_VOICES,
+    CONF_VOICE,
+    DEFAULT_MODEL,
+    DEFAULT_THINKING_LEVEL,
+    DEFAULT_VOICE,
     DOMAIN,
     ELEVENLABS_CACHE_KEY,
     ELEVENLABS_CACHE_SAVE_KEY,
@@ -24,8 +35,12 @@ from .const import (
     GEMINI_VOICE_ID_LAST_PCM_KEY,
     GEMINI_VOICE_ID_STORE_KEY,
     PROVIDER_ELEVENLABS,
+    PROVIDER_GEMINI,
     VOICE_ID_PROFILES_FILENAME,
 )
+from .gemini import async_create_gemini_client
+from .live import LiveConfig
+from .utils import pcm_to_wav, set_detailed_logging
 from .elevenlabs import (
     ElevenLabsAgentsError,
     agent_language,
@@ -35,7 +50,6 @@ from .elevenlabs import (
 )
 from .runtime import LiveSessionManager, TurnStore
 from .speaker_id import VoiceProfileStore, read_wav_pcm_16k
-from .utils import set_detailed_logging
 
 _LOGGER = logging.getLogger(__name__)
 _ELEVENLABS_STORE_VERSION = 1
@@ -180,6 +194,113 @@ def _async_register_voice_id_services(
             "remove_speaker",
             _handle_remove,
             schema=vol.Schema({vol.Required("name"): str}),
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+
+    if not hass.services.has_service(DOMAIN, "speak"):
+
+        async def _handle_speak(call: ServiceCall) -> dict:
+            message = call.data["message"].strip()
+            media_player_entity_id = call.data["media_player_entity_id"]
+            if not message:
+                raise ValueError("message must not be empty")
+
+            gemini_cfg: dict | None = None
+            for entry_data in hass.data.get(DOMAIN, {}).values():
+                if isinstance(entry_data, dict) and entry_data.get(
+                    CONF_PROVIDER, PROVIDER_GEMINI
+                ) == PROVIDER_GEMINI:
+                    gemini_cfg = entry_data
+                    break
+            if not gemini_cfg or not gemini_cfg.get(CONF_API_KEY):
+                raise ValueError("No configured Gemini Live entry with an API key found")
+
+            client = await async_create_gemini_client(
+                hass, gemini_cfg[CONF_API_KEY], affective_dialog=False
+            )
+            live_config = LiveConfig(
+                model=gemini_cfg.get(CONF_MODEL, DEFAULT_MODEL),
+                voice=gemini_cfg.get(CONF_VOICE, DEFAULT_VOICE),
+                speech_language=gemini_cfg.get(CONF_SPEECH_LANGUAGE, ""),
+                use_extended_voices=bool(
+                    gemini_cfg.get(CONF_USE_EXTENDED_VOICES, False)
+                ),
+                system_instruction=(
+                    "Lies den folgenden Text exakt, natürlich und freundlich Wort für Wort vor, "
+                    "ohne etwas hinzuzufügen, zu kommentieren oder wegzulassen."
+                ),
+                tools=[],
+                transcribe_output=False,
+                support_barge_in=False,
+                thinking_level=gemini_cfg.get(
+                    CONF_THINKING_LEVEL, DEFAULT_THINKING_LEVEL
+                ),
+            )
+
+            pcm_chunks: list[bytes] = []
+            async with asyncio.timeout(25):
+                async with client.connect(live_config) as session:
+                    await session.send_text(message)
+                    async for event in session.receive():
+                        if event.audio:
+                            pcm_chunks.append(event.audio)
+                        if event.turn_complete:
+                            break
+
+            pcm_bytes = b"".join(pcm_chunks)
+            if not pcm_bytes:
+                raise RuntimeError("Gemini Live returned no audio for speak request")
+
+            wav_bytes = pcm_to_wav(pcm_bytes, sample_rate=24000)
+            filename = f"speak_{uuid4().hex[:8]}.wav"
+
+            def _write_wav() -> None:
+                out_dir = Path(hass.config.path("www", "gemini_live_tts"))
+                out_dir.mkdir(parents=True, exist_ok=True)
+                (out_dir / filename).write_bytes(wav_bytes)
+                existing = sorted(
+                    out_dir.glob("speak_*.wav"),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                for old in existing[5:]:
+                    old.unlink(missing_ok=True)
+
+            await hass.async_add_executor_job(_write_wav)
+
+            try:
+                base_url = get_url(hass, prefer_external=False).rstrip("/")
+                media_url = f"{base_url}/local/gemini_live_tts/{filename}"
+            except NoURLAvailableError:
+                media_url = f"/local/gemini_live_tts/{filename}"
+
+            await hass.services.async_call(
+                "media_player",
+                "play_media",
+                {
+                    "entity_id": media_player_entity_id,
+                    "media_content_id": media_url,
+                    "media_content_type": "music",
+                    "announce": True,
+                },
+                blocking=True,
+            )
+            return {
+                "media_url": media_url,
+                "pcm_bytes": len(pcm_bytes),
+                "voice": live_config.voice,
+            }
+
+        hass.services.async_register(
+            DOMAIN,
+            "speak",
+            _handle_speak,
+            schema=vol.Schema(
+                {
+                    vol.Required("message"): str,
+                    vol.Required("media_player_entity_id"): str,
+                }
+            ),
             supports_response=SupportsResponse.OPTIONAL,
         )
 

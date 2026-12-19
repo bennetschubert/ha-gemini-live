@@ -48,3 +48,22 @@ remove_speaker:
       required: true
       selector:
         text:
+
+speak:
+  name: Speak text with Gemini Live voice
+  description: Synthesize text using the configured Gemini Live model and voice and play it as an announcement on a media player.
+  fields:
+    message:
+      name: Message
+      description: The text to speak verbatim.
+      required: true
+      selector:
+        text:
+          multiline: true
+    media_player_entity_id:
+      name: Media player
+      description: Target media_player entity ID.
+      required: true
+      selector:
+        entity:
+          domain: media_player
