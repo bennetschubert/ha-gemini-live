@@ -117,6 +117,7 @@ from .runtime import (
 )
 from .utils import (
     PCM24kTo16kStreamResampler,
+    render_system_instruction,
     resample_16k_to_24k,
     set_detailed_logging,
 )
@@ -1896,7 +1897,9 @@ class LiveModelSTT(SpeechToTextEntity):
         api_key = config.get(self.credential_config_key)
         model = config.get(CONF_MODEL)
         voice = config.get(CONF_VOICE)
-        custom_instruction = config.get(CONF_SYSTEM_INSTRUCTION, "")
+        custom_instruction = render_system_instruction(
+            self.hass, config.get(CONF_SYSTEM_INSTRUCTION, "")
+        )
         user_requested_transcription = bool(
             config.get(self.transcribe_config_key, self.default_transcribe)
         )

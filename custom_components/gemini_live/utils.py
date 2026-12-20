@@ -1,4 +1,4 @@
-"""Utility functions for audio processing."""
+"""Utility functions for audio processing and prompt rendering."""
 
 import logging
 import struct
@@ -7,6 +7,30 @@ try:
     import numpy as np
 except ImportError:  # pragma: no cover - numpy is supplied by Home Assistant
     np = None
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def render_system_instruction(hass, raw_instruction: str) -> str:
+    """Render a Jinja2 system instruction template via Home Assistant.
+
+    Plain strings without template markers are returned immediately.
+    If rendering fails (or hass is unavailable), logs a warning and falls back
+    to the raw string so a template typo never breaks the voice assistant.
+    """
+    if not raw_instruction or ("{{" not in raw_instruction and "{%" not in raw_instruction):
+        return raw_instruction
+    if hass is None:
+        return raw_instruction
+
+    try:
+        from homeassistant.helpers.template import Template
+
+        rendered = Template(raw_instruction, hass).async_render(parse_result=False)
+        return rendered if isinstance(rendered, str) else str(rendered)
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.warning("Failed to render system_instruction template: %s", err)
+        return raw_instruction
 
 
 def set_detailed_logging(enabled: bool) -> None:

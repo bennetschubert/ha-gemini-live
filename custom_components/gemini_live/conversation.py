@@ -17,6 +17,7 @@ from homeassistant.helpers.intent import IntentResponse
 
 from .gemini import GeminiLiveClient, async_create_gemini_client
 from .live import LiveConfig, LiveTool, LiveToolResponse
+from .utils import render_system_instruction
 from .const import (
     CONF_API_KEY,
     CONF_AWS_SECRET_ACCESS_KEY,
@@ -189,7 +190,9 @@ class LiveModelConversationAgent(conversation.ConversationEntity):
     ) -> tuple[llm.APIInstance | None, list[LiveTool], str]:
         """Load HA Assist tools and the final live-model instruction."""
         config = {**self.entry.data, **self.entry.options}
-        custom_instruction = config.get(CONF_SYSTEM_INSTRUCTION, "")
+        custom_instruction = render_system_instruction(
+            self.hass, config.get(CONF_SYSTEM_INSTRUCTION, "")
+        )
         sound_responses_enabled = bool(
             config.get(CONF_ENABLE_SOUND_RESPONSES, DEFAULT_ENABLE_SOUND_RESPONSES)
         )
