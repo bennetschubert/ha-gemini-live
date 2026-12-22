@@ -262,3 +262,148 @@ async def test_sound_responses_keep_native_24k_header(
     assert await anext(response.data_gen) == streaming_wav_header(24000)
     audio.finish()
     await response.data_gen.aclose()
+
+
+class _EmptyTurnStore:
+    def take_streaming_audio(self, _message: str) -> None:
+        return None
+
+    def take_audio(self, _message: str) -> None:
+        return None
+
+
+class _FakeSession:
+    def __init__(self, events: list[SimpleNamespace]) -> None:
+        self._events = events
+        self.sent_texts: list[str] = []
+
+    async def __aenter__(self) -> "_FakeSession":
+        return self
+
+    async def __aexit__(self, *_args) -> None:
+        return None
+
+    async def send_text(self, text: str) -> None:
+        self.sent_texts.append(text)
+
+    async def receive(self) -> AsyncGenerator[SimpleNamespace]:
+        for event in self._events:
+            yield event
+
+
+class _FakeClient:
+    def __init__(self, sessions: list[_FakeSession]) -> None:
+        self._sessions = list(sessions)
+        self.calls = 0
+
+    def connect(self, _config) -> _FakeSession:
+        session = self._sessions[self.calls]
+        self.calls += 1
+        return session
+
+
+@pytest.mark.asyncio
+async def test_standalone_tts_streams_24k_wav(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When turn_store has no audio, GeminiLiveTTS streams live 24 kHz WAV once."""
+    monkeypatch.setattr(
+        "custom_components.gemini_live.tts.TTSAudioResponse",
+        _InterruptResponse,
+    )
+    good_session = _FakeSession(
+        [
+            SimpleNamespace(audio=b"chunk1", turn_complete=False),
+            SimpleNamespace(audio=b"chunk2", turn_complete=True),
+        ]
+    )
+    fake_client = _FakeClient([good_session])
+
+    async def _create_client(_hass, _api_key, affective_dialog: bool = False):
+        assert affective_dialog is False
+        return fake_client
+
+    monkeypatch.setattr(
+        "custom_components.gemini_live.tts.async_create_gemini_client",
+        _create_client,
+    )
+
+    entry = SimpleNamespace(
+        entry_id="test-entry",
+        data={},
+        options={CONF_SUPPORT_BARGE_IN: False},
+    )
+    entity = GeminiLiveTTS(entry)
+    entity.hass = SimpleNamespace(
+        data={
+            DOMAIN: {
+                entry.entry_id: {
+                    GEMINI_TURN_STORE_KEY: _EmptyTurnStore(),
+                    "api_key": "secret-key",
+                    "model": "gemini-live-1",
+                    "voice": "de-de-assistant-1",
+                }
+            }
+        }
+    )
+
+    async def _say_hello() -> AsyncGenerator[str]:
+        yield "Guten Morgen"
+
+    request = SimpleNamespace(message_gen=_say_hello(), options={})
+    response = await entity.async_stream_tts_audio(request)
+    chunks = [chunk async for chunk in response.data_gen]
+
+    assert fake_client.calls == 1
+    assert good_session.sent_texts == ["Guten Morgen"]
+    assert chunks == [streaming_wav_header(24000), b"chunk1", b"chunk2"]
+
+
+@pytest.mark.asyncio
+async def test_standalone_tts_skips_synthesis_for_sentinel_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Internal '-- gemini live --' sentinel messages must not trigger live synthesis."""
+    monkeypatch.setattr(
+        "custom_components.gemini_live.tts.TTSAudioResponse",
+        _InterruptResponse,
+    )
+    create_called = False
+
+    async def _create_client(*_args, **_kwargs):
+        nonlocal create_called
+        create_called = True
+        raise AssertionError("Should not call Gemini API for sentinel message")
+
+    monkeypatch.setattr(
+        "custom_components.gemini_live.tts.async_create_gemini_client",
+        _create_client,
+    )
+
+    entry = SimpleNamespace(
+        entry_id="test-entry",
+        data={},
+        options={CONF_SUPPORT_BARGE_IN: False},
+    )
+    entity = GeminiLiveTTS(entry)
+    entity.hass = SimpleNamespace(
+        data={
+            DOMAIN: {
+                entry.entry_id: {
+                    GEMINI_TURN_STORE_KEY: _EmptyTurnStore(),
+                    "api_key": "secret-key",
+                }
+            }
+        }
+    )
+
+    async def _sentinel() -> AsyncGenerator[str]:
+        yield "-- gemini live -- abc123"
+
+    request = SimpleNamespace(message_gen=_sentinel(), options={})
+    response = await entity.async_stream_tts_audio(request)
+    chunks = [chunk async for chunk in response.data_gen]
+
+    assert create_called is False
+    assert len(chunks) == 1
+    assert chunks[0].startswith(b"RIFF")

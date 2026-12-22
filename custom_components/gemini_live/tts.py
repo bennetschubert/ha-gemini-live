@@ -24,8 +24,17 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .compat import supports_tts_interruption
 from .const import (
+    CONF_API_KEY,
+    CONF_MODEL,
     CONF_PROVIDER,
+    CONF_SPEECH_LANGUAGE,
     CONF_SUPPORT_BARGE_IN,
+    CONF_THINKING_LEVEL,
+    CONF_USE_EXTENDED_VOICES,
+    CONF_VOICE,
+    DEFAULT_MODEL,
+    DEFAULT_THINKING_LEVEL,
+    DEFAULT_VOICE,
     DOMAIN,
     GEMINI_TURN_STORE_KEY,
     PROVIDER_GEMINI,
@@ -38,6 +47,8 @@ from .const import (
     NOVA_SUPPORTED_LANGUAGES,
     SUPPORTED_LANGUAGES,
 )
+from .gemini import async_create_gemini_client
+from .live import LiveConfig
 from .runtime import AudioStream
 from .utils import pcm_to_wav, streaming_wav_header
 
@@ -215,6 +226,10 @@ class GeminiLiveTTS(TextToSpeechEntity):
                     with suppress(asyncio.CancelledError):
                         await drain_task
                 return
+            if audio is None and self._should_synthesize_text(message, entry_data):
+                async for chunk in self._stream_gemini_speech(message, entry_data):
+                    yield chunk
+                return
             buffered_audio = audio or self._get_dummy_wav()
             if self._support_barge_in:
                 with wave.open(io.BytesIO(buffered_audio), "rb") as wav:
@@ -231,6 +246,68 @@ class GeminiLiveTTS(TextToSpeechEntity):
             isinstance(audio, AudioStream),
         )
         return TTSAudioResponse("wav", data_gen())
+
+    def _should_synthesize_text(self, message: str, entry_data: dict[str, Any]) -> bool:
+        """Return whether standalone TTS calls should synthesize speech via Gemini Live."""
+        text = message.strip()
+        return (
+            self.integration_domain == DOMAIN
+            and entry_data.get(CONF_PROVIDER, PROVIDER_GEMINI) == PROVIDER_GEMINI
+            and bool(entry_data.get(CONF_API_KEY))
+            and bool(text)
+            and not text.startswith("-- gemini live --")
+        )
+
+    async def _stream_gemini_speech(
+        self, message: str, entry_data: dict[str, Any]
+    ) -> AsyncGenerator[bytes]:
+        """Synthesize standalone text directly via Gemini Live and stream 24 kHz WAV."""
+        text = message.strip()
+        live_config = LiveConfig(
+            model=entry_data.get(CONF_MODEL, DEFAULT_MODEL),
+            voice=entry_data.get(CONF_VOICE, DEFAULT_VOICE),
+            speech_language=entry_data.get(CONF_SPEECH_LANGUAGE, ""),
+            use_extended_voices=bool(
+                entry_data.get(CONF_USE_EXTENDED_VOICES, False)
+            ),
+            system_instruction=(
+                "Lies den folgenden Text exakt, natürlich und freundlich Wort für Wort vor, "
+                "ohne etwas hinzuzufügen, zu kommentieren oder wegzulassen."
+            ),
+            tools=[],
+            transcribe_output=False,
+            support_barge_in=False,
+            thinking_level=entry_data.get(
+                CONF_THINKING_LEVEL, DEFAULT_THINKING_LEVEL
+            ),
+        )
+        sample_rate = NATIVE_AUDIO_SAMPLE_RATE
+        client = await async_create_gemini_client(
+            self.hass, entry_data[CONF_API_KEY], affective_dialog=False
+        )
+        sent_header = False
+        received_audio = False
+        try:
+            async with asyncio.timeout(25):
+                async with client.connect(live_config) as session:
+                    await session.send_text(text)
+                    async for event in session.receive():
+                        if event.audio:
+                            if not sent_header:
+                                yield streaming_wav_header(sample_rate)
+                                sent_header = True
+                            received_audio = True
+                            yield event.audio
+                        if event.turn_complete:
+                            break
+        except (TimeoutError, OSError, RuntimeError) as err:
+            _LOGGER.warning("TTS: Gemini Live streaming failed: %s", err)
+            if not sent_header:
+                yield self._get_dummy_wav()
+            return
+        if not received_audio:
+            _LOGGER.warning("TTS: Gemini Live returned no audio for standalone speak")
+            yield self._get_dummy_wav()
 
     def _get_dummy_wav(self) -> bytes:
         """Return 1 second of silence as 16kHz mono 16-bit PCM WAV."""
